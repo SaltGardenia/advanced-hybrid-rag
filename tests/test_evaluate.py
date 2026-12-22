@@ -1,6 +1,7 @@
 import json
 from unittest.mock import MagicMock
 
+import pytest
 from langchain_core.documents import Document
 
 from src.evaluate import (
@@ -8,10 +9,10 @@ from src.evaluate import (
     compute_citation_score,
     compute_token_overlap,
     evaluate_rag_pipeline,
+    format_markdown_table,
+    write_markdown_table,
 )
-from src.evaluate import (
-    main as eval_main,
-)
+from src.evaluate import main as eval_main
 from src.pipeline import RAGPipeline
 
 
@@ -105,3 +106,143 @@ def test_cli_writes_nonfinite_metrics_as_null(tmp_path, monkeypatch):
     parsed = json.loads(output.read_text(encoding="utf-8"))
     assert parsed["metrics"] == {"missing": None, "valid": 0.75}
     assert parsed["details"] == [{"scores": [None, None, 0.0], "answer": "NaN"}]
+
+
+def test_format_markdown_table_renders_strategy_rows():
+    report = {
+        "suite": "public",
+        "top_k": 4,
+        "total_queries": 20,
+        "results": [
+            {
+                "strategy": "BM25-Only (Lexical)",
+                "evidence_recall": 0.5,
+                "rank1_hit_rate": 0.25,
+                "mrr": 0.3125,
+                "avg_latency_ms": 1.5,
+                "missed_queries": 10,
+            },
+            {
+                "strategy": "Adaptive Hybrid + FlashRank",
+                "evidence_recall": 0.95,
+                "rank1_hit_rate": 0.85,
+                "mrr": 0.8891,
+                "avg_latency_ms": 12.25,
+                "missed_queries": 1,
+            },
+        ],
+    }
+
+    table = format_markdown_table(report)
+    lines = table.splitlines()
+
+    assert lines[0] == ("| Strategy | Recall@4 | Rank-1 | MRR@4 | Missed Queries | Avg Latency (ms) |")
+    assert lines[1] == "|---|---|---|---|---|---|"
+    assert lines[2] == "| BM25-Only (Lexical) | 50.00% | 25.00% | 0.3125 | 10 | 1.50 |"
+    assert lines[3] == "| Adaptive Hybrid + FlashRank | 95.00% | 85.00% | 0.8891 | 1 | 12.25 |"
+    assert len(lines) == 4
+
+
+def test_format_markdown_table_uses_page_hit_when_rank1_is_absent():
+    report = {
+        "top_k": 4,
+        "results": [
+            {
+                "strategy": "Dense-Only (Chroma)",
+                "evidence_recall": 1.0,
+                "page_hit_rate": 1.0,
+                "mrr": 1.0,
+                "avg_latency_ms": 5.0,
+            }
+        ],
+    }
+
+    table = format_markdown_table(report)
+
+    assert "| Strategy | Recall@4 | Page Hit@4 | MRR@4 | Avg Latency (ms) |" in table
+    assert "Rank-1" not in table
+    assert "Missed Queries" not in table
+
+
+def test_format_markdown_table_falls_back_to_metric_rows():
+    report = {
+        "total_samples": 2,
+        "citation_accuracy": 0.75,
+        "metrics": {"ragas_status": "skipped_missing_dependencies"},
+        "details": [{"question": "ignored"}],
+    }
+
+    table = format_markdown_table(report)
+
+    assert table.splitlines()[0] == "| Metric | Value |"
+    assert "| citation_accuracy | 75.00% |" in table
+    assert "| ragas_status | skipped_missing_dependencies |" in table
+    assert "ignored" not in table
+
+
+def test_format_markdown_table_escapes_pipes_and_missing_values():
+    report = {
+        "top_k": 3,
+        "results": [{"strategy": "BM25 | Lexical", "evidence_recall": 0.5, "avg_latency_ms": None}],
+    }
+
+    table = format_markdown_table(report)
+
+    assert r"| BM25 \| Lexical |" in table
+    assert "| n/a |" in table
+
+
+def test_evaluate_cli_compare_writes_markdown(tmp_path, monkeypatch):
+    out_file = tmp_path / "bench.json"
+    md_file = tmp_path / "report.md"
+    fake_result = {
+        "document": "data/financial_report.pdf",
+        "pages": 1,
+        "chunks": 2,
+        "top_k": 4,
+        "queries": 1,
+        "results": [
+            {
+                "strategy": "Dense-Only (Chroma)",
+                "evidence_recall": 1.0,
+                "page_hit_rate": 1.0,
+                "mrr": 1.0,
+                "avg_latency_ms": 5.0,
+            }
+        ],
+    }
+    monkeypatch.setattr("src.evaluate.compare_retrieval_strategies", lambda pdf, top_k=4: fake_result)
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "src.evaluate",
+            "--compare",
+            "--pdf",
+            "data/financial_report.pdf",
+            "--output",
+            str(out_file),
+            "--markdown",
+            str(md_file),
+        ],
+    )
+
+    eval_main()
+
+    assert md_file.is_file()
+    table = md_file.read_text(encoding="utf-8")
+    assert table.startswith("| Strategy | Recall@4 |")
+    assert "| Dense-Only (Chroma) | 100.00% |" in table
+    assert json.loads(out_file.read_text(encoding="utf-8"))["results"]
+
+
+def test_write_markdown_table_returns_the_path(tmp_path):
+    target = tmp_path / "nested" / "table.md"
+
+    with pytest.raises(FileNotFoundError):
+        write_markdown_table(target, {"results": []})
+
+    target.parent.mkdir()
+    written = write_markdown_table(target, {"results": []})
+
+    assert written == target
+    assert written.read_text(encoding="utf-8").startswith("| Metric | Value |")

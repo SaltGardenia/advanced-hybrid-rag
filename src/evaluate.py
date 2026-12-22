@@ -11,6 +11,68 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+# (report key, header label, cell formatter). Labels receive {k}, the report's top_k.
+_STRATEGY_COLUMNS = (
+    ("strategy", "Strategy", str),
+    ("evidence_recall", "Recall@{k}", lambda value: f"{float(value):.2%}"),
+    ("rank1_hit_rate", "Rank-1", lambda value: f"{float(value):.2%}"),
+    ("page_hit_rate", "Page Hit@{k}", lambda value: f"{float(value):.2%}"),
+    ("mrr", "MRR@{k}", lambda value: f"{float(value):.4f}"),
+    ("missed_queries", "Missed Queries", lambda value: str(int(value))),
+    ("avg_latency_ms", "Avg Latency (ms)", lambda value: f"{float(value):.2f}"),
+)
+
+
+def _markdown_cell(value: Any, formatter: Any) -> str:
+    """Formats one cell, escaping pipes so a value cannot break the table layout."""
+    if value is None:
+        return "n/a"
+    return str(formatter(value)).replace("|", "\\|")
+
+
+def _format_report_summary(report: dict[str, Any]) -> str:
+    """Renders a report without per-strategy rows (the single-suite evaluation) as metric rows."""
+    rows: list[tuple[str, str]] = []
+    for key, value in report.items():
+        if key == "details":
+            continue
+        if isinstance(value, dict):
+            rows.extend((str(sub_key), str(sub_value)) for sub_key, sub_value in value.items())
+        else:
+            rows.append((key, f"{value:.2%}" if isinstance(value, float) else str(value)))
+
+    lines = ["| Metric | Value |", "|---|---|"]
+    lines.extend(f"| {_markdown_cell(key, str)} | {_markdown_cell(value, str)} |" for key, value in rows)
+    return "\n".join(lines)
+
+
+def format_markdown_table(report: dict[str, Any]) -> str:
+    """Renders an evaluation or comparison report as a GitHub-flavoured Markdown table."""
+    results = report.get("results") or []
+    if not results:
+        return _format_report_summary(report)
+
+    top_k = report.get("top_k")
+    suffix = str(top_k) if top_k is not None else "K"
+    columns = [column for column in _STRATEGY_COLUMNS if any(column[0] in row for row in results)]
+    if not columns:
+        return _format_report_summary(report)
+
+    header = "| " + " | ".join(column[1].replace("{k}", suffix) for column in columns) + " |"
+    separator = "|" + "|".join("---" for _ in columns) + "|"
+    lines = [header, separator]
+    for row in results:
+        cells = [_markdown_cell(row.get(key), formatter) for key, _, formatter in columns]
+        lines.append("| " + " | ".join(cells) + " |")
+    return "\n".join(lines)
+
+
+def write_markdown_table(path: str | Path, report: dict[str, Any]) -> Path:
+    """Writes the Markdown rendering of ``report`` to ``path``."""
+    target = Path(path)
+    target.write_text(format_markdown_table(report) + "\n", encoding="utf-8")
+    return target
+
 
 @dataclass
 class EvaluationSample:
@@ -561,7 +623,17 @@ def main():
     )
     parser.add_argument("--top-k", type=int, default=4, help="Top-K chunks for retrieval comparison")
     parser.add_argument("--output", default="evaluation_report.json", help="Path to save evaluation report")
+    parser.add_argument(
+        "--markdown",
+        default=None,
+        help="Optional path to also write the results as a GitHub Markdown table",
+    )
     args = parser.parse_args()
+
+    def maybe_write_markdown(payload: dict[str, Any]) -> None:
+        if args.markdown is None:
+            return
+        print(f"Markdown table written to: {write_markdown_table(args.markdown, payload)}")
 
     if args.suite == "public":
         print(f"Running public multi-corpus benchmark (top_k={args.top_k})...")
@@ -578,6 +650,7 @@ def main():
         with open(args.output, "w", encoding="utf-8") as f:
             json.dump(_json_safe(comp), f, indent=2, allow_nan=False)
         print(f"\nPublic benchmark report written to: {args.output}")
+        maybe_write_markdown(comp)
         return
 
     if args.compare:
@@ -595,6 +668,7 @@ def main():
         with open(args.output, "w", encoding="utf-8") as f:
             json.dump(_json_safe(comp), f, indent=2, allow_nan=False)
         print(f"\nComparison report written to: {args.output}")
+        maybe_write_markdown(comp)
         return
 
     from src.pipeline import RAGPipeline
@@ -615,6 +689,7 @@ def main():
     with open(args.output, "w", encoding="utf-8") as f:
         json.dump(_json_safe(asdict(report)), f, indent=2, allow_nan=False)
     print(f"\nReport written to: {args.output}")
+    maybe_write_markdown(asdict(report))
 
 
 if __name__ == "__main__":
