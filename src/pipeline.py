@@ -658,14 +658,19 @@ class RAGPipeline:
         self,
         user_query: str,
         chat_history: list[dict] | None = None,
+        doc_filter: Sequence[str] | None = None,
     ) -> dict[str, Any]:
-        """Synchronous end-to-end generation returning answer text and source metadata."""
-        cached_res = self.get_cached_answer(user_query, chat_history)
+        """Synchronous end-to-end generation returning answer text and source metadata.
+
+        ``doc_filter`` restricts retrieval to the named source files or doc_ids,
+        the same filter ``retrieve_chunks`` and ``compare_models`` accept.
+        """
+        cached_res = None if doc_filter else self.get_cached_answer(user_query, chat_history)
         if cached_res is not None:
             logger.info("Serving query='%s' from semantic cache", user_query)
             return cached_res
 
-        retrieved_docs = self.retrieve_chunks(user_query, chat_history)
+        retrieved_docs = self.retrieve_chunks(user_query, chat_history, doc_filter=doc_filter)
         if not retrieved_docs:
             return {
                 "answer": "I couldn't find relevant information in the supplied document.",
@@ -698,7 +703,8 @@ class RAGPipeline:
             "query": user_query,
             "cached": False,
         }
-        self.store_cached_answer(user_query, res, chat_history)
+        if not doc_filter:
+            self.store_cached_answer(user_query, res, chat_history)
 
         return res
 

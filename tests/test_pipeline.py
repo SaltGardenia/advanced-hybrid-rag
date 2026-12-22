@@ -98,6 +98,29 @@ def test_generate_answer_returns_structured_dict(mock_pipeline):
         assert res["sources"][0]["page"] == 1
 
 
+def test_generate_answer_respects_a_doc_filter(mock_pipeline):
+    mock_pipeline.retriever.invoke.return_value = [
+        Document(
+            page_content="Alpha revenue was $10M.",
+            metadata={"source_file": "alpha.pdf", "page_number": 1, "doc_id": "doc_a"},
+        ),
+        Document(
+            page_content="Beta revenue was $20M.",
+            metadata={"source_file": "beta.pdf", "page_number": 2, "doc_id": "doc_b"},
+        ),
+    ]
+
+    with patch("langchain_core.prompts.ChatPromptTemplate.__or__") as mock_chain_or:
+        mock_chain = MagicMock()
+        mock_chain.invoke.return_value = "Beta revenue was $20M [Page 2]."
+        mock_chain_or.return_value.__or__.return_value = mock_chain
+
+        res = mock_pipeline.generate_answer("Total revenue?", doc_filter=["doc_b"])
+
+    assert [source["file"] for source in res["sources"]] == ["beta.pdf"]
+    assert "Beta" in res["answer"]
+
+
 def test_evaluation_metrics():
     # Citation score
     contexts = ["[Page 1 - financial_report.pdf] Revenue was $12.5M."]
