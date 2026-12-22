@@ -20,6 +20,15 @@ def test_load_text_document(tmp_path):
     assert docs[0].metadata["format"] == "txt"
 
 
+def test_load_pdf_rejects_empty_file(tmp_path):
+    empty = tmp_path / "empty.pdf"
+    empty.write_bytes(b"")
+
+    ingestor = DocumentIngestor()
+    with pytest.raises(ValueError, match="PDF file is empty: empty.pdf"):
+        ingestor.load_document(str(empty))
+
+
 def test_load_csv_document(tmp_path):
     csv_file = tmp_path / "financials.csv"
     csv_file.write_text("Quarter,Revenue,EBITDA\nQ3 2025,$28.4M,$6.2M\nQ4 2025,$31.2M,$7.1M\n", encoding="utf-8")

@@ -149,6 +149,8 @@ class DocumentIngestor:
             raise FileNotFoundError(f"File not found: {path}")
         if path.suffix.lower() != ".pdf":
             raise ValueError(f"Only PDF files are supported: {path}")
+        if path.stat().st_size == 0:
+            raise ValueError(f"PDF file is empty: {path.name}")
 
         doc_hash = compute_file_hash(resolved_path)
         pdf = fitz.open(resolved_path)
