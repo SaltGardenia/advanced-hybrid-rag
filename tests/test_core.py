@@ -1,3 +1,4 @@
+import logging
 import tempfile
 from pathlib import Path
 
@@ -8,6 +9,7 @@ from src.config import Settings, settings
 from src.ingest import DocumentIngestor, _format_table_as_markdown, compute_file_hash
 from src.pipeline import RAGPipeline
 from src.retriever import BM25RetrieverAdapter, HybridRetrieverBuilder
+from src.utils import time_execution
 
 
 def test_settings_have_reasonable_defaults():
@@ -171,3 +173,32 @@ def test_document_ingestor_can_parse_a_real_pdf(tmp_path):
         assert chunks[0].metadata["source_file"] == Path(temp_path).name
     finally:
         Path(temp_path).unlink(missing_ok=True)
+
+
+def test_time_execution_preserves_the_return_value(caplog):
+    @time_execution
+    def add(left: int, right: int) -> int:
+        return left + right
+
+    with caplog.at_level(logging.INFO, logger="src.utils"):
+        result = add(2, 3)
+
+    assert result == 5
+    assert any("add took" in record.message for record in caplog.records)
+
+
+def test_time_execution_logs_a_failure_and_reraises(caplog):
+    @time_execution
+    def explode() -> None:
+        raise RuntimeError("boom")
+
+    with caplog.at_level(logging.INFO, logger="src.utils"):
+        with pytest.raises(RuntimeError, match="boom"):
+            explode()
+
+    assert any("explode took" in record.message for record in caplog.records)
+
+
+def test_chunking_and_retrieval_are_timed():
+    assert hasattr(DocumentIngestor.chunk_documents, "__wrapped__")
+    assert hasattr(BM25RetrieverAdapter._get_relevant_documents, "__wrapped__")

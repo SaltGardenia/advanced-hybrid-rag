@@ -13,6 +13,7 @@ from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from src.config import settings
+from src.utils import time_execution
 
 logger = logging.getLogger(__name__)
 
@@ -595,6 +596,7 @@ class DocumentIngestor:
 
         return output_chunks
 
+    @time_execution
     def chunk_documents(self, documents: list[Document]) -> list[Document]:
         """Splits documents preserving tables, page/source metadata, and adjacent neighbor context."""
         if not documents:

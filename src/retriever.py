@@ -27,6 +27,7 @@ from langchain_core.retrievers import BaseRetriever
 from rank_bm25 import BM25Okapi
 
 from src.config import settings
+from src.utils import time_execution
 
 if TYPE_CHECKING:
     from langchain_huggingface import HuggingFaceEmbeddings
@@ -110,6 +111,7 @@ class HybridFlashrankRetriever(BaseRetriever):
     top_n: int = 4
     rerank_weight: float = 0.70
 
+    @time_execution
     def _get_relevant_documents(
         self, query: str, *, run_manager: CallbackManagerForRetrieverRun | None = None
     ) -> list[Document]:
@@ -169,6 +171,7 @@ class BM25RetrieverAdapter(BaseRetriever):
         metric_tokens = re.findall(r"(?:[$€£¥]\d+(?:[.,]\d+)?[kmb]?|\d+(?:\.\d+)?%)", lower)
         return metric_tokens + compound_tokens + base_tokens
 
+    @time_execution
     def _get_relevant_documents(
         self, query: str, *, run_manager: CallbackManagerForRetrieverRun | None = None
     ) -> list[Document]:
