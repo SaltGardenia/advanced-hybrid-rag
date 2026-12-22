@@ -1,4 +1,7 @@
+import json
 from unittest.mock import MagicMock
+
+import pytest
 
 from src.ingest import DocumentIngestor
 from src.pipeline import QueryCache, RAGPipeline, decompose_query, verify_answer_citations
@@ -508,3 +511,83 @@ def test_bm25_preserves_currency_and_percent_metrics():
     hits = bm25.invoke("$12.5M")
     assert len(hits) == 1
     assert "$12.5M" in hits[0].page_content
+
+
+def test_load_json_document_formats_records(tmp_path):
+    json_file = tmp_path / "accounts.json"
+    json_file.write_text(
+        '[{"name": "Acme", "revenue": 28400000, "region": "EMEA"}, {"name": "Globex", "revenue": 5100000}]',
+        encoding="utf-8",
+    )
+
+    ingestor = DocumentIngestor()
+    docs = ingestor.load_document(str(json_file))
+
+    assert len(docs) == 1
+    content = docs[0].page_content
+    assert "name: Acme" in content
+    assert "revenue: 28400000" in content
+    assert "name: Globex" in content
+    assert docs[0].metadata["source_file"] == "accounts.json"
+    assert docs[0].metadata["format"] == "json"
+    assert docs[0].metadata["record_start"] == 1
+    assert docs[0].metadata["record_end"] == 2
+    assert docs[0].metadata["total_records"] == 2
+
+
+def test_load_json_object_is_a_single_record(tmp_path):
+    json_file = tmp_path / "config.json"
+    json_file.write_text('{"owner": "Acme", "tier": "enterprise"}', encoding="utf-8")
+
+    docs = DocumentIngestor().load_document(str(json_file))
+
+    assert len(docs) == 1
+    assert "owner: Acme" in docs[0].page_content
+    assert docs[0].metadata["total_records"] == 1
+
+
+def test_load_jsonl_document_handles_multiline_records(tmp_path):
+    jsonl_file = tmp_path / "events.jsonl"
+    jsonl_file.write_text(
+        "\n".join(['{"event": "signup", "user": "alice"}', "", '{"event": "purchase", "amount": 42}', ""]),
+        encoding="utf-8",
+    )
+
+    docs = DocumentIngestor().load_document(str(jsonl_file))
+
+    assert len(docs) == 1
+    assert "event: signup" in docs[0].page_content
+    assert "event: purchase" in docs[0].page_content
+    assert docs[0].metadata["format"] == "jsonl"
+    assert docs[0].metadata["record_end"] == 2
+
+
+def test_load_jsonl_groups_records_and_keeps_the_range(tmp_path):
+    jsonl_file = tmp_path / "many.jsonl"
+    jsonl_file.write_text("\n".join(json.dumps({"id": index}) for index in range(5)), encoding="utf-8")
+
+    ingestor = DocumentIngestor(chunk_size=12, chunk_overlap=0)
+    docs = ingestor.load_document(str(jsonl_file))
+
+    assert len(docs) > 1
+    assert docs[0].metadata["record_start"] == 1
+    assert docs[-1].metadata["record_end"] == 5
+    assert all(doc.metadata["total_records"] == 5 for doc in docs)
+    assert all(doc.metadata["total_pages"] == len(docs) for doc in docs)
+    assert [doc.metadata["record_group"] for doc in docs] == list(range(1, len(docs) + 1))
+
+
+def test_load_json_rejects_malformed_document(tmp_path):
+    json_file = tmp_path / "broken.json"
+    json_file.write_text('{"name": "Acme",}', encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Invalid JSON in broken.json"):
+        DocumentIngestor().load_document(str(json_file))
+
+
+def test_load_jsonl_rejects_malformed_line_with_its_number(tmp_path):
+    jsonl_file = tmp_path / "broken.jsonl"
+    jsonl_file.write_text("\n".join(['{"id": 1}', '{"id": 2', '{"id": 3}']), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Invalid JSON on line 2 of broken.jsonl"):
+        DocumentIngestor().load_document(str(jsonl_file))

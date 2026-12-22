@@ -1,9 +1,11 @@
 import hashlib
 import io
+import json
 import logging
 import os
 import re
 import zipfile
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +17,8 @@ from src.config import settings
 logger = logging.getLogger(__name__)
 
 MAX_XML_ENTRY_BYTES = 20 * 1024 * 1024  # 20 MB guard against compressed XML bombs
+# Cap on records per JSON document group, so one large array does not become a single Document.
+MAX_JSON_RECORDS_PER_DOCUMENT = 200
 
 
 def _format_table_as_markdown(table_data: list[list[str | None]]) -> str:
@@ -95,6 +99,20 @@ def compute_file_hash(file_path: str | os.PathLike[str]) -> str:
         while chunk := f.read(65536):
             hasher.update(chunk)
     return hasher.hexdigest()[:16]
+
+
+def _format_json_record(record: Any) -> str:
+    """Renders one decoded JSON value as indented ``key: value`` lines for retrieval."""
+    if not isinstance(record, dict):
+        return json.dumps(record, ensure_ascii=False, sort_keys=True)
+    lines = []
+    for key, value in record.items():
+        if isinstance(value, str):
+            rendered = value
+        else:
+            rendered = json.dumps(value, ensure_ascii=False, sort_keys=True)
+        lines.append(f"{key}: {rendered}")
+    return "\n".join(lines)
 
 
 class DocumentIngestor:
@@ -257,6 +275,109 @@ class DocumentIngestor:
             )
         ]
 
+    def load_json(self, file_path: str | os.PathLike[str]) -> list[Document]:
+        """Loads a JSON file, formatting its objects or array elements as readable records."""
+        resolved_path = os.path.normpath(str(file_path))
+        path = Path(resolved_path)
+        if not path.is_file():
+            raise FileNotFoundError(f"File not found: {path}")
+
+        doc_hash = compute_file_hash(resolved_path)
+        try:
+            content = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            content = path.read_text(encoding="latin-1")
+
+        if not content.strip():
+            return []
+        try:
+            payload = json.loads(content)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"Invalid JSON in {path.name}: {exc.msg} (line {exc.lineno}, column {exc.colno})."
+            ) from exc
+
+        records = payload if isinstance(payload, list) else [payload]
+        return self._json_records_to_documents(path, records, doc_hash, "json")
+
+    def load_jsonl(self, file_path: str | os.PathLike[str]) -> list[Document]:
+        """Loads a JSON Lines file line by line, so a large file is never held in memory at once."""
+        resolved_path = os.path.normpath(str(file_path))
+        path = Path(resolved_path)
+        if not path.is_file():
+            raise FileNotFoundError(f"File not found: {path}")
+
+        doc_hash = compute_file_hash(resolved_path)
+        return self._json_records_to_documents(path, self._iter_jsonl_records(path), doc_hash, "jsonl")
+
+    def _iter_jsonl_records(self, path: Path) -> Iterator[Any]:
+        """Streams decoded JSON Lines records, rejecting malformed lines with their line number."""
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for line_number, line in enumerate(f, start=1):
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                try:
+                    yield json.loads(stripped)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(
+                        f"Invalid JSON on line {line_number} of {path.name}: {exc.msg} (column {exc.colno})."
+                    ) from exc
+
+    def _json_records_to_documents(
+        self,
+        path: Path,
+        records: Iterable[Any],
+        doc_hash: str,
+        document_format: str,
+    ) -> list[Document]:
+        """Groups JSON records into bounded Documents that keep their record range in metadata."""
+        documents: list[Document] = []
+        group: list[str] = []
+        group_start = 1
+        group_chars = 0
+
+        def flush(record_end: int) -> None:
+            nonlocal group, group_start, group_chars
+            if not group:
+                return
+            header = f"### JSON records {group_start}-{record_end} of {path.name}\n\n"
+            documents.append(
+                Document(
+                    page_content=header + "\n\n".join(group),
+                    metadata={
+                        "source": str(path),
+                        "source_file": path.name,
+                        "doc_id": doc_hash,
+                        "page": len(documents),
+                        "record_group": len(documents) + 1,
+                        "record_start": group_start,
+                        "record_end": record_end,
+                        "format": document_format,
+                    },
+                )
+            )
+            group = []
+            group_chars = 0
+            group_start = record_end + 1
+
+        record_count = 0
+        for record in records:
+            record_count += 1
+            rendered = _format_json_record(record)
+            group.append(rendered)
+            group_chars += len(rendered)
+            if len(group) >= MAX_JSON_RECORDS_PER_DOCUMENT or group_chars >= self.chunk_size:
+                flush(record_count)
+        flush(record_count)
+
+        for doc in documents:
+            doc.metadata["total_pages"] = len(documents)
+            doc.metadata["total_records"] = record_count
+
+        logger.info("Loaded %s JSON records from %s into %s groups", record_count, path.name, len(documents))
+        return documents
+
     def load_docx(self, file_path: str | os.PathLike[str]) -> list[Document]:
         """Loads paragraphs and tables from a Word (.docx) OOXML document safely."""
         resolved_path = os.path.normpath(str(file_path))
@@ -397,13 +518,17 @@ class DocumentIngestor:
         return documents
 
     def load_document(self, file_path: str | os.PathLike[str]) -> list[Document]:
-        """Loads a document of any supported format (.pdf, .txt, .md, .json, .csv, .tsv, .docx, .xlsx)."""
+        """Loads a document of any supported format (.pdf, .txt, .md, .json, .jsonl, .csv, .tsv, .docx, .xlsx)."""
         path = Path(file_path)
         ext = path.suffix.lower()
         if ext == ".pdf":
             return self.load_pdf(file_path)
-        elif ext in (".txt", ".md", ".json"):
+        elif ext in (".txt", ".md"):
             return self.load_text(file_path)
+        elif ext == ".json":
+            return self.load_json(file_path)
+        elif ext == ".jsonl":
+            return self.load_jsonl(file_path)
         elif ext in (".csv", ".tsv"):
             return self.load_csv(file_path)
         elif ext == ".docx":
@@ -412,7 +537,8 @@ class DocumentIngestor:
             return self.load_xlsx(file_path)
         else:
             raise ValueError(
-                f"Unsupported file format: {ext}. Supported formats: .pdf, .txt, .md, .csv, .tsv, .docx, .xlsx"
+                f"Unsupported file format: {ext}. "
+                "Supported formats: .pdf, .txt, .md, .json, .jsonl, .csv, .tsv, .docx, .xlsx"
             )
 
     def load_documents(self, file_paths: list[str | os.PathLike[str]]) -> list[Document]:

@@ -12,7 +12,7 @@ import os
 import re
 from typing import NamedTuple
 
-SUPPORTED_UPLOAD_EXTENSIONS = {".pdf", ".txt", ".md", ".csv", ".tsv", ".docx", ".xlsx"}
+SUPPORTED_UPLOAD_EXTENSIONS = {".pdf", ".txt", ".md", ".json", ".jsonl", ".csv", ".tsv", ".docx", ".xlsx"}
 
 
 class SecurityCheckResult(NamedTuple):
