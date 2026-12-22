@@ -32,6 +32,21 @@ def test_load_csv_document(tmp_path):
     assert docs[0].metadata["format"] == "csv"
 
 
+def test_load_documents_skips_duplicate_content(tmp_path):
+    original = tmp_path / "report.txt"
+    original.write_text("Quarterly revenue was $31.2M.", encoding="utf-8")
+    copy = tmp_path / "report-copy.txt"
+    copy.write_text("Quarterly revenue was $31.2M.", encoding="utf-8")
+    different = tmp_path / "notes.txt"
+    different.write_text("A different document.", encoding="utf-8")
+
+    ingestor = DocumentIngestor()
+    docs = ingestor.load_documents([str(original), str(copy), str(original), str(different)])
+
+    assert len(docs) == 2
+    assert [doc.metadata["source_file"] for doc in docs] == ["report.txt", "notes.txt"]
+
+
 def test_load_documents_multiple_files(tmp_path):
     f1 = tmp_path / "file1.txt"
     f1.write_text("Content 1", encoding="utf-8")

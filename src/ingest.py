@@ -542,9 +542,20 @@ class DocumentIngestor:
             )
 
     def load_documents(self, file_paths: list[str | os.PathLike[str]]) -> list[Document]:
-        """Loads multiple documents across diverse formats into a unified document collection."""
+        """Loads multiple documents across diverse formats into a unified document collection.
+
+        Files with identical contents are loaded once: a repeated path, or a copy
+        saved under another name, reuses the first file's chunks. The digest is
+        checked before parsing, so a duplicate is never chunked or stored twice.
+        """
         all_docs: list[Document] = []
+        seen_hashes: set[str] = set()
         for fp in file_paths:
+            doc_hash = compute_file_hash(fp)
+            if doc_hash in seen_hashes:
+                logger.info("Skipping duplicate document %s (hash: %s)", fp, doc_hash)
+                continue
+            seen_hashes.add(doc_hash)
             all_docs.extend(self.load_document(fp))
         return all_docs
 
